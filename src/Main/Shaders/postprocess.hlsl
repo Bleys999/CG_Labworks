@@ -116,17 +116,26 @@ float3 SkyScattering(float3 viewDir, float3 sunDir)
 
 float3 ObjectAtmosphere(float3 color, float dist, float3 viewDir, float3 sunDir)
 {
+    float rayAmt = max(gBetaR.b, 1e-6f);
+    float mieAmt = max(gBetaM.x, 1e-6f);
+    float mieShare = saturate(mieAmt / (mieAmt + rayAmt));
+
     float3 betaE = gBetaR + gBetaM;
-    float3 od = betaE * dist * 0.22f;
+    float3 od = betaE * dist * 0.15f;
     float3 transmit = exp(-min(od, 6.0f));
 
     float cosTheta = dot(viewDir, sunDir);
-    float3 sunlight = gSunColor * gSunIntensity;
-    float pr = RayleighPhase(cosTheta);
     float pm = MiePhase(cosTheta, gMieG);
-    float3 weight = (gBetaR * pr + gBetaM * pm) / max(betaE, 1e-5f);
-    float3 air = sunlight * weight * (1.0f - transmit) * 0.18f;
-    return color * transmit + air;
+    float sunAlign = saturate(cosTheta);
+
+    float3 rayVeil = float3(0.42f, 0.56f, 0.84f);
+    float3 mieVeil = float3(0.82f, 0.78f, 0.70f);
+    float3 veil = lerp(rayVeil, mieVeil, mieShare);
+    veil *= lerp(0.72f, 1.25f, sunAlign);
+    veil += mieVeil * saturate(pm * mieAmt * 35.0f) * 0.45f;
+    float veilAmt = lerp(0.62f, 1.0f, mieShare);
+
+    return color * transmit + veil * veilAmt * (1.0f - transmit);
 }
 
 float3 ApplyAtmosphere(float3 color, float depth, float3 worldPos, float3 sunDir)
