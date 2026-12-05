@@ -66,4 +66,9 @@ struct Config
     static constexpr float BloomIntensity = 0.65f;
     static constexpr float EdgeStrength = 0.9f;
     static constexpr float IblIntensity = 1.0f;
+
+    static constexpr UINT RtTerrainMeshCells = 512;
+    static constexpr float RtMaxTraceDistance = 8000.0f;
+    static constexpr float RtSunAngularRadius = 0.02f;
+    static constexpr float RtSelfBias = 0.25f;
 };

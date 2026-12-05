@@ -11,6 +11,7 @@ Texture2D gCascade0 : register(t7);
 Texture2D gCascade1 : register(t8);
 Texture2D gCascade2 : register(t9);
 Texture2D gCascade3 : register(t10);
+Texture2D gRtVisibility : register(t11);
 SamplerComparisonState gShadowSampler : register(s0);
 SamplerState gBrdfSampler : register(s1);
 SamplerState gIblSampler : register(s2);
@@ -217,11 +218,22 @@ float4 PS(FSOut pin) : SV_Target
 
     float3 dirL = normalize(-gDirectionalDir.xyz);
     float3 dirRadiance = gDirectionalColor.rgb * gDirectionalColor.a;
+    uint shadowMode = (uint)(gIblParams.w + 0.5f);
     float shadow = 1.0f;
-    if (gDebugMode != 1)
+    float rtRaw = 1.0f;
+    if (gDebugMode != 1 && shadowMode != 0)
     {
-        float3 samplePos = worldPos + N * gShadowParams.w + dirL * gShadowParams.w;
-        shadow = saturate(SampleSunShadow(samplePos));
+        if (shadowMode == 2)
+        {
+            float4 rt = gRtVisibility.Sample(gBrdfSampler, pin.TexC);
+            shadow = saturate(rt.r);
+            rtRaw = saturate(rt.g);
+        }
+        else
+        {
+            float3 samplePos = worldPos + N * gShadowParams.w + dirL * gShadowParams.w;
+            shadow = saturate(SampleSunShadow(samplePos));
+        }
     }
 
     const bool useGgx = gIblParams.z < 0.5f;
@@ -268,7 +280,7 @@ float4 PS(FSOut pin) : SV_Target
             Lo += DirectLambert(albedo, N, L, radiance);
     }
 
-    float iblOcc = max(lerp(0.14f, 1.0f, shadow), metallic);
+    float iblOcc = 1.0f;
     float3 irradiance = gIrradiance.Sample(gIblSampler, N).rgb;
     if (useGgx)
     {
@@ -285,7 +297,7 @@ float4 PS(FSOut pin) : SV_Target
     }
     else
     {
-        Lo += albedo * irradiance * iblScale * lerp(0.08f, 0.22f, shadow);
+        Lo += albedo * irradiance * iblScale * 0.15f;
     }
 
     if (gDebugMode == 2)
@@ -295,6 +307,11 @@ float4 PS(FSOut pin) : SV_Target
         float3 colored = lerp(Lo, CascadeColor(cascade), 0.62f);
         Lo = lerp(tiles, colored, lit);
     }
+
+    if (gDebugMode == 3)
+        return float4(shadow, shadow, shadow, 1.0f);
+    if (gDebugMode == 4)
+        return float4(rtRaw, rtRaw, rtRaw, 1.0f);
 
     return float4(Lo, 1.0f);
 }

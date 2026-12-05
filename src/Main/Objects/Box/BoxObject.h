@@ -29,6 +29,7 @@ public:
     void EnableMotion(float x, float y, float z);
     bool IsMotionDemo() const { return mMotionDemo; }
     void DrawVelocity(ID3D12GraphicsCommandList* cmdList);
+    const MeshGeometry* GetMeshGeometry() const { return mGeometry.get(); }
 
 private:
     bool CreateSharedGeometry(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList);

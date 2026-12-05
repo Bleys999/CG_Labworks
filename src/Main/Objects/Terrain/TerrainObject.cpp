@@ -548,3 +548,69 @@ void TerrainObject::DrawShadow(ID3D12GraphicsCommandList* cmdList)
     mRendering->ApplyShadowPass(cmdList);
     cmdList->SetGraphicsRootConstantBufferView(1, passCB);
 }
+
+bool TerrainObject::EnsureRaytracingMesh(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList)
+{
+    if (mRtMesh)
+        return true;
+    if (mTexCount < 2)
+        return false;
+
+    const UINT cells = Config::RtTerrainMeshCells;
+    const float size = Config::TerrainSize;
+    const float ox = mPosition.x - 0.5f * size;
+    const float oz = mPosition.z - 0.5f * size;
+
+    struct RtPos
+    {
+        XMFLOAT3 Pos;
+    };
+
+    std::vector<RtPos> verts((size_t)(cells + 1) * (cells + 1));
+    for (UINT z = 0; z <= cells; ++z)
+    {
+        for (UINT x = 0; x <= cells; ++x)
+        {
+            const float fx = (float)x / (float)cells;
+            const float fz = (float)z / (float)cells;
+            const float wx = ox + fx * size;
+            const float wz = oz + fz * size;
+            verts[(size_t)z * (cells + 1) + x].Pos = XMFLOAT3(wx, GetHeightAt(wx, wz), wz);
+        }
+    }
+
+    std::vector<uint32_t> indices((size_t)cells * cells * 6);
+    UINT w = 0;
+    for (UINT z = 0; z < cells; ++z)
+    {
+        for (UINT x = 0; x < cells; ++x)
+        {
+            const UINT i0 = z * (cells + 1) + x;
+            const UINT i1 = i0 + 1;
+            const UINT i2 = i0 + (cells + 1);
+            const UINT i3 = i2 + 1;
+            indices[w++] = i0;
+            indices[w++] = i2;
+            indices[w++] = i1;
+            indices[w++] = i1;
+            indices[w++] = i2;
+            indices[w++] = i3;
+        }
+    }
+
+    mRtMesh = std::make_unique<MeshGeometry>();
+    mRtMesh->Name = "terrainRt";
+    const UINT vbBytes = (UINT)(verts.size() * sizeof(RtPos));
+    const UINT ibBytes = (UINT)(indices.size() * sizeof(uint32_t));
+    mRtMesh->VertexBufferGPU = d3dUtil::CreateDefaultBuffer(device, cmdList, verts.data(), vbBytes, mRtMesh->VertexBufferUploader);
+    mRtMesh->IndexBufferGPU = d3dUtil::CreateDefaultBuffer(device, cmdList, indices.data(), ibBytes, mRtMesh->IndexBufferUploader);
+    mRtMesh->VertexByteStride = sizeof(RtPos);
+    mRtMesh->VertexBufferByteSize = vbBytes;
+    mRtMesh->IndexFormat = DXGI_FORMAT_R32_UINT;
+    mRtMesh->IndexBufferByteSize = ibBytes;
+
+    SubmeshGeometry sub = {};
+    sub.IndexCount = (UINT)indices.size();
+    mRtMesh->DrawArgs["rt"] = sub;
+    return true;
+}

@@ -62,6 +62,12 @@ private:
     bool mPrevI = false;
     bool mPrevJ = false;
     bool mPrevK = false;
+    bool mPrevP = false;
+    bool mPrevF8 = false;
+    bool mPrevF11 = false;
+    bool mPrevB = false;
+    bool mPrevBracketOpen = false;
+    bool mPrevBracketClose = false;
 };
 
 MainApp::MainApp(HINSTANCE hInstance) : D3DApp(hInstance) {}
@@ -98,6 +104,8 @@ bool MainApp::Initialize()
         mCamera.SetPosition(p.x, terrain->GetHeightAt(p.x, p.z) + 40.0f, p.z);
         mRendering.SetShadowCasterBounds(terrain->GetWorldBounds());
     }
+
+    mRendering.InitRaytracing(mScene, mCommandList.Get());
 
     ThrowIfFailed(mCommandList->Close());
     ID3D12CommandList* cmdsLists[] = { mCommandList.Get() };
@@ -145,6 +153,12 @@ void MainApp::Update(const GameTimer& gt)
     const bool k = mInput.IsKeyDown('K');
     const bool k9 = mInput.IsKeyDown('9');
     const bool k0 = mInput.IsKeyDown('0');
+    const bool p = mInput.IsKeyDown('P');
+    const bool f8 = mInput.IsKeyDown(VK_F8);
+    const bool f11 = mInput.IsKeyDown(VK_F11);
+    const bool b = mInput.IsKeyDown('B');
+    const bool brOpen = mInput.IsKeyDown(VK_OEM_4);
+    const bool brClose = mInput.IsKeyDown(VK_OEM_6);
     const float sunOrbitSpeed = 0.48f;
     if (f2 && !mPrevF2)
     {
@@ -193,6 +207,45 @@ void MainApp::Update(const GameTimer& gt)
         mRendering.SetShadowDebugMode(2);
         RefreshWindowCaption();
     }
+    if (p && !mPrevP)
+    {
+        mRendering.CycleShadowMode();
+        RefreshWindowCaption();
+    }
+    if (f8 && !mPrevF8)
+    {
+        mRendering.ToggleRtFilter();
+        RefreshWindowCaption();
+    }
+    if (f11 && !mPrevF11)
+    {
+        const UINT dbg = mRendering.GetShadowDebugMode();
+        if (dbg == 3)
+            mRendering.SetShadowDebugMode(4);
+        else if (dbg == 4)
+            mRendering.SetShadowDebugMode(0);
+        else
+            mRendering.SetShadowDebugMode(3);
+        RefreshWindowCaption();
+    }
+    if (b && !mPrevB)
+    {
+        mRendering.SetShadowMode(ShadowRenderMode::SoftRt);
+        if (TerrainObject* terrain = mScene.GetTerrain())
+        {
+            const float h = terrain->GetHeightAt(0.0f, 70.0f);
+            mCamera.LookAt(
+                XMFLOAT3(260.0f, h + 80.0f, 240.0f),
+                XMFLOAT3(0.0f, h + 8.0f, 70.0f),
+                XMFLOAT3(0.0f, 1.0f, 0.0f));
+        }
+        mRendering.InvalidateTaaHistory();
+        RefreshWindowCaption();
+    }
+    if (brOpen && !mPrevBracketOpen)
+        mRendering.AdjustSunAngularRadius(0.002f);
+    if (brClose && !mPrevBracketClose)
+        mRendering.AdjustSunAngularRadius(-0.002f);
     if (l && !mPrevL)
     {
         mRendering.ToggleFogEnabled();
@@ -274,6 +327,12 @@ void MainApp::Update(const GameTimer& gt)
     mPrevI = i;
     mPrevJ = j;
     mPrevK = k;
+    mPrevP = p;
+    mPrevF8 = f8;
+    mPrevF11 = f11;
+    mPrevB = b;
+    mPrevBracketOpen = brOpen;
+    mPrevBracketClose = brClose;
 
     mCamera.HandleInput(gt, mInput);
     mInput.ResetMouseDelta();
@@ -342,6 +401,7 @@ void MainApp::Draw(const GameTimer& gt)
 
     gbuffer.EndGeometryPass(mCommandList.Get());
 
+    mRendering.UpdateRaytracing(mScene, mCommandList.Get());
     mRendering.DrawDeferredLighting(mCommandList.Get(), mScreenViewport, mScissorRect);
 
     if (mRendering.WantsVelocityPass())
@@ -398,8 +458,8 @@ void MainApp::RefreshWindowCaption()
     std::wstring frustum = mScene.IsFrustumCullingEnabled() ? L"ON" : L"OFF";
     std::wstring octree = mScene.IsOctreeCullingEnabled() ? L"ON" : L"OFF";
     const UINT viz = mRendering.GetShadowDebugMode();
-    const wchar_t* vizNames[] = { L"Normal", L"NoShadow", L"Cascades" };
-    const wchar_t* vizName = vizNames[viz < 3 ? viz : 0];
+    const wchar_t* vizNames[] = { L"Normal", L"NoShadow", L"Cascades", L"RtMask", L"RtNoise" };
+    const wchar_t* vizName = vizNames[viz < 5 ? viz : 0];
     std::wstring ndfName = mRendering.GetNdfMode() == 0 ? L"GGX" : L"Off";
     std::wstring terrainInfo;
     if (TerrainObject* terrain = mScene.GetTerrain())
@@ -412,7 +472,12 @@ void MainApp::RefreshWindowCaption()
             L" depth:" + std::to_wstring(terrain->GetMaxLevelDrawn());
     }
     mMainWndCaption = L"NDF Mode: " + ndfName +
-        L"  F5/F6/F7:" + std::wstring(vizName) +
+        L"  F5-7/F11:" + std::wstring(vizName) +
+        L"  P shadow:" + std::wstring(mRendering.GetShadowMode() == 0 ? L"off" : (mRendering.GetShadowMode() == 2 ? L"RT" : L"CSM")) +
+        L"  DXR:" + std::wstring(mRendering.IsRtSupported() ? L"Y" : L"N") +
+        L"  F8 denoise:" + std::wstring(mRendering.IsRtFilterEnabled() ? L"ON" : L"OFF") +
+        L"  sunR:" + std::to_wstring((int)(mRendering.GetSunAngularRadius() * 10000.0f)) +
+        L"  B offscr" +
         L"  F10  F3 frustum:" + frustum +
         L"  F4 octree:" + octree +
         L"  L atm:" + std::wstring(mRendering.IsFogEnabled() ? L"ON" : L"OFF") +
@@ -432,6 +497,12 @@ void MainApp::RefreshWindowCaption()
         L"/" + std::to_wstring(mScene.GetObjectCount()) +
         L"  boxes:" + std::to_wstring(mScene.GetCullableCount()) +
         terrainInfo;
+}
+
+extern "C"
+{
+    __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE prevInstance, PSTR cmdLine, int showCmd)

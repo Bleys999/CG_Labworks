@@ -81,31 +81,34 @@ float3 OpticalDepthAlong(float3 dir, float3 betaE)
 
 float3 SkyScattering(float3 viewDir, float3 sunDir)
 {
-    float3 betaE = gBetaR + gBetaM;
     float cosTheta = dot(viewDir, sunDir);
-
-    float3 odView = OpticalDepthAlong(viewDir, betaE);
-    float3 odSun = OpticalDepthAlong(sunDir, betaE);
-    float3 tau = odView + odSun;
-
-    float3 transmit = exp(-tau);
+    float sunAlign = saturate(cosTheta);
     float3 sunlight = gSunColor * gSunIntensity;
+    float3 betaE = gBetaR + gBetaM;
+
+    float rayAmt = max(gBetaR.b, 1e-6f);
+    float mieAmt = max(gBetaM.x, 1e-6f);
+    float rayW = rayAmt / (rayAmt + mieAmt);
+
+    float height = saturate(viewDir.y);
+    float3 zenith = lerp(float3(0.62f, 0.58f, 0.50f), float3(0.18f, 0.40f, 0.86f), rayW);
+    float3 horizon = lerp(float3(0.72f, 0.58f, 0.40f), float3(0.45f, 0.58f, 0.78f), rayW);
+    float3 sky = lerp(horizon, zenith, saturate(height * 1.15f));
 
     float pr = RayleighPhase(cosTheta);
     float pm = MiePhase(cosTheta, gMieG);
-    float3 scatterCoeff = gBetaR * pr + gBetaM * pm;
-    float3 inscatter = sunlight * scatterCoeff * (1.0f - exp(-odView));
-
-    float3 zenith = float3(0.12f, 0.22f, 0.45f) * (0.25f + 0.75f * saturate(viewDir.y));
-    float3 sky = zenith + inscatter + sunlight * transmit * 0.02f;
+    float3 odView = OpticalDepthAlong(viewDir, betaE);
+    float3 inscatter = sunlight * (gBetaR * pr + gBetaM * pm) * (1.0f - exp(-odView)) * 12.0f;
+    sky += inscatter;
 
     if (sunDir.y > 0.02f)
     {
-        float sunAlign = saturate(dot(viewDir, sunDir));
+        float mieN = saturate(mieAmt / 0.0022f);
         float sunCore = pow(sunAlign, 4096.0f);
-        float sunHalo = pow(sunAlign, 128.0f);
-        float3 sunTint = lerp(float3(1.0f, 0.92f, 0.78f), gSunColor, 0.65f);
-        sky += sunTint * (sunCore * sunlight * 2.5f + sunHalo * sunlight * 0.18f);
+        float sunHalo = pow(sunAlign, lerp(280.0f, 40.0f, mieN));
+        float haloGain = lerp(0.05f, 0.38f, mieN);
+        float3 sunTint = lerp(float3(1.0f, 0.96f, 0.88f), gSunColor, 0.5f);
+        sky += sunTint * (sunCore * sunlight * 1.4f + sunHalo * sunlight * haloGain);
     }
 
     return sky;
@@ -114,17 +117,16 @@ float3 SkyScattering(float3 viewDir, float3 sunDir)
 float3 ObjectAtmosphere(float3 color, float dist, float3 viewDir, float3 sunDir)
 {
     float3 betaE = gBetaR + gBetaM;
-    float3 od = betaE * dist;
-    float3 transmit = exp(-od);
+    float3 od = betaE * dist * 0.22f;
+    float3 transmit = exp(-min(od, 6.0f));
 
     float cosTheta = dot(viewDir, sunDir);
     float3 sunlight = gSunColor * gSunIntensity;
     float pr = RayleighPhase(cosTheta);
     float pm = MiePhase(cosTheta, gMieG);
-    float3 haze = sunlight * (gBetaR * pr + gBetaM * pm) * gAtmOpticalHeight * 0.00012f;
-    float3 horizon = float3(0.55f, 0.62f, 0.72f) * haze;
-
-  return color * transmit + horizon * (1.0f - transmit);
+    float3 weight = (gBetaR * pr + gBetaM * pm) / max(betaE, 1e-5f);
+    float3 air = sunlight * weight * (1.0f - transmit) * 0.18f;
+    return color * transmit + air;
 }
 
 float3 ApplyAtmosphere(float3 color, float depth, float3 worldPos, float3 sunDir)

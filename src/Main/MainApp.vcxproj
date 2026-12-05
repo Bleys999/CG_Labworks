@@ -112,6 +112,11 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
+    <PostBuildEvent>
+      <Command>if not exist "$(OutDir)Shaders" mkdir "$(OutDir)Shaders"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T vs_6_5 -E VSFullscreen -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.vs.cso" "$(ProjectDir)Shaders\rt_fullscreen_vs.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
@@ -144,6 +149,11 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
     </Link>
+    <PostBuildEvent>
+      <Command>if not exist "$(OutDir)Shaders" mkdir "$(OutDir)Shaders"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T vs_6_5 -E VSFullscreen -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.vs.cso" "$(ProjectDir)Shaders\rt_fullscreen_vs.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\Common\Scene\Camera.cpp" />
@@ -157,6 +167,7 @@
     <ClCompile Include="..\Common\D3D12\Renderer.cpp" />
     <ClCompile Include="..\Common\Rendering\GBuffer.cpp" />
     <ClCompile Include="..\Common\Rendering\RenderingSystem.cpp" />
+    <ClCompile Include="..\Common\Rendering\RaytracingSystem.cpp" />
     <ClCompile Include="..\Common\Rendering\ParticleSystem.cpp" />
     <ClCompile Include="..\Common\Rendering\IblMaps.cpp" />
     <ClCompile Include="..\Common\Scene\Scene.cpp" />
@@ -186,6 +197,7 @@
     <ClInclude Include="..\Common\D3D12\Renderer.h" />
     <ClInclude Include="..\Common\Rendering\GBuffer.h" />
     <ClInclude Include="..\Common\Rendering\RenderingSystem.h" />
+    <ClInclude Include="..\Common\Rendering\RaytracingSystem.h" />
     <ClInclude Include="..\Common\Rendering\ParticleSystem.h" />
     <ClInclude Include="..\Common\Rendering\IblMaps.h" />
     <ClInclude Include="..\Common\Scene\Scene.h" />
@@ -213,6 +225,9 @@
     <None Include="Shaders\terrain.hlsl" />
     <None Include="Shaders\taa.hlsl" />
     <None Include="Shaders\taa_velocity.hlsl" />
+    <None Include="Shaders\rt_visibility.hlsl" />
+    <None Include="Shaders\rt_fullscreen_vs.hlsl" />
+    <None Include="Shaders\rt_denoise.hlsl" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -140,6 +140,9 @@ void Camera::LookAt(FXMVECTOR pos, FXMVECTOR target, FXMVECTOR worldUp)
     XMStoreFloat3(&mLook, L);
     XMStoreFloat3(&mRight, R);
     XMStoreFloat3(&mUp, U);
+    const float lookY = mLook.y < -1.0f ? -1.0f : (mLook.y > 1.0f ? 1.0f : mLook.y);
+    mPitch = asinf(lookY);
+    mYaw = atan2f(mLook.x, mLook.z);
 
     mViewDirty = true;
 }

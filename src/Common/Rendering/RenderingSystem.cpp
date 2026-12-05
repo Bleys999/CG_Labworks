@@ -1,8 +1,11 @@
 #include "RenderingSystem.h"
+#include "../Scene/Scene.h"
 #include "../Core/Config.h"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
@@ -63,6 +66,9 @@ bool RenderingSystem::Initialize(ID3D12Device* device)
     mShadowPassCB = std::make_unique<UploadBuffer<ShadowPassConstants>>(device, Config::ShadowCascadeCount, true);
     mPostCB = std::make_unique<UploadBuffer<PostProcessConstants>>(device, 1, true);
     InitDefaultLights();
+    mRaytracing.Initialize(device);
+    mRtShadowCB = std::make_unique<UploadBuffer<RtShadowConstants>>(device, 1, true);
+    mRtDenoiseCB = std::make_unique<UploadBuffer<RtDenoiseConstants>>(device, 1, true);
     CreateShadowMaps(device);
     BuildGeometryPass(device);
     BuildTessellationPass(device);
@@ -70,6 +76,8 @@ bool RenderingSystem::Initialize(ID3D12Device* device)
     BuildLightingPass(device);
     BuildPostPass(device);
     BuildTaaPass(device);
+    if (mRaytracing.IsSupported())
+        BuildRtPass(device);
     UpdateLightingSrvs(device);
     UpdatePostSrvs(device);
     return true;
@@ -134,6 +142,7 @@ void RenderingSystem::Resize(ID3D12Device* device, UINT width, UINT height)
 {
     mGBuffer.Resize(device, width, height);
     CreateSceneTarget(device, width, height);
+    CreateRtTargets(device, width, height);
     UpdateLightingSrvs(device);
     UpdatePostSrvs(device);
 }
@@ -165,7 +174,7 @@ void RenderingSystem::UpdateLightingConstants(const Camera& camera)
     mLightingCpu.ShadowParams = XMFLOAT4(1.0f / (float)Config::ShadowMapSize, 0.0015f, (float)Config::ShadowCascadeCount, nBias);
     XMStoreFloat3(reinterpret_cast<XMFLOAT3*>(&mLightingCpu.CameraRight), camera.GetRight());
     XMStoreFloat3(reinterpret_cast<XMFLOAT3*>(&mLightingCpu.CameraUp), camera.GetUp());
-    mLightingCpu.IblParams = XMFLOAT4(Config::IblIntensity, (float)mIbl.PrefilterMipCount(), (float)mNdfMode, 0.0f);
+    mLightingCpu.IblParams = XMFLOAT4(Config::IblIntensity, (float)mIbl.PrefilterMipCount(), (float)mNdfMode, (float)mShadowMode);
     XMMATRIX invViewProj = XMMatrixInverse(nullptr, camera.GetView() * camera.GetProj());
     XMStoreFloat4x4(&mLightingCpu.InvViewProj, XMMatrixTranspose(invViewProj));
     mLightingCB->CopyData(0, mLightingCpu);
@@ -290,6 +299,9 @@ void RenderingSystem::DrawDeferredLighting(
 {
     if (!mSceneColor)
         return;
+
+    if (mShadowMode == ShadowRenderMode::SoftRt && mRtReady && mRtPSO)
+        DrawRtVisibility(cmdList, viewport, scissor);
 
     if (mSceneState != D3D12_RESOURCE_STATE_RENDER_TARGET)
     {
@@ -664,11 +676,11 @@ void RenderingSystem::UpdateLightingSrvs(ID3D12Device* device)
     if (!mGBuffer.AlbedoResource() || !mShadowMaps)
         return;
 
-    if (!mLightingSrvHeap || mLightingSrvHeap->GetDesc().NumDescriptors < 11)
+    if (!mLightingSrvHeap || mLightingSrvHeap->GetDesc().NumDescriptors < 12)
     {
         mLightingSrvHeap.Reset();
         D3D12_DESCRIPTOR_HEAP_DESC heapDesc = {};
-        heapDesc.NumDescriptors = 11;
+        heapDesc.NumDescriptors = 12;
         heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         ThrowIfFailed(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&mLightingSrvHeap)));
@@ -759,6 +771,18 @@ void RenderingSystem::UpdateLightingSrvs(ID3D12Device* device)
         tile.Texture2D.ResourceMinLODClamp = 0.0f;
         device->CreateShaderResourceView(mCascadeTiles[i]->GetResource(), &tile, tileCpu);
         tileCpu.Offset(1, inc);
+    }
+
+    if (mRtFiltered)
+    {
+        CD3DX12_CPU_DESCRIPTOR_HANDLE rtCpu(mLightingSrvHeap->GetCPUDescriptorHandleForHeapStart());
+        rtCpu.Offset(11, inc);
+        D3D12_SHADER_RESOURCE_VIEW_DESC rtSrv = {};
+        rtSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        rtSrv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        rtSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        rtSrv.Texture2D.MipLevels = 1;
+        device->CreateShaderResourceView(mRtFiltered.Get(), &rtSrv, rtCpu);
     }
 }
 
@@ -955,7 +979,7 @@ void RenderingSystem::BuildLightingPass(ID3D12Device* device)
     mLightingVs = CompileShaderFile(L"deferred_light.hlsl", "VSFullscreen", "vs_5_0");
     mLightingPs = CompileShaderFile(L"deferred_light.hlsl", "PS", "ps_5_0");
 
-    CD3DX12_DESCRIPTOR_RANGE srvRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 11, 0);
+    CD3DX12_DESCRIPTOR_RANGE srvRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 12, 0);
 
     CD3DX12_ROOT_PARAMETER slotRootParameter[2];
     slotRootParameter[0].InitAsConstantBufferView(0);
@@ -1683,4 +1707,337 @@ void RenderingSystem::ResolveTaa(
     mTaaRead = write;
     mTaaHistoryValid = true;
     mTaaResolved = true;
+}
+
+Microsoft::WRL::ComPtr<ID3DBlob> RenderingSystem::LoadShaderBinary(const wchar_t* fileName) const
+{
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    wchar_t* slash = wcsrchr(exePath, L'\\');
+    if (slash)
+        *slash = 0;
+
+    const std::wstring candidates[] = {
+        std::wstring(exePath) + L"\\Shaders\\" + fileName,
+        std::wstring(L"Shaders\\") + fileName,
+        std::wstring(L"..\\Shaders\\") + fileName
+    };
+
+    for (const std::wstring& path : candidates)
+    {
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (!in)
+            continue;
+        const std::streamsize size = in.tellg();
+        if (size <= 0)
+            continue;
+        in.seekg(0, std::ios::beg);
+        std::vector<char> bytes((size_t)size);
+        if (!in.read(bytes.data(), size))
+            continue;
+        ComPtr<ID3DBlob> blob;
+        ThrowIfFailed(D3DCreateBlob((SIZE_T)size, blob.GetAddressOf()));
+        memcpy(blob->GetBufferPointer(), bytes.data(), (size_t)size);
+        return blob;
+    }
+
+    OutputDebugStringW((std::wstring(L"Missing shader ") + fileName + L"\n").c_str());
+    ThrowIfFailed(E_FAIL);
+    return nullptr;
+}
+
+void RenderingSystem::BuildRtPass(ID3D12Device* device)
+{
+    ComPtr<ID3DBlob> vs = LoadShaderBinary(L"rt_visibility.vs.cso");
+    ComPtr<ID3DBlob> ps = LoadShaderBinary(L"rt_visibility.ps.cso");
+
+    CD3DX12_DESCRIPTOR_RANGE srvRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0);
+    CD3DX12_ROOT_PARAMETER root[2];
+    root[0].InitAsConstantBufferView(0);
+    root[1].InitAsDescriptorTable(1, &srvRange);
+    CD3DX12_STATIC_SAMPLER_DESC samp(
+        0,
+        D3D12_FILTER_MIN_MAG_MIP_POINT,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+    CD3DX12_ROOT_SIGNATURE_DESC rsDesc(2, root, 1, &samp, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+    ComPtr<ID3DBlob> sig;
+    ComPtr<ID3DBlob> err;
+    ThrowIfFailed(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, sig.GetAddressOf(), err.GetAddressOf()));
+    ThrowIfFailed(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&mRtRootSignature)));
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
+    pso.pRootSignature = mRtRootSignature.Get();
+    pso.VS = { (BYTE*)vs->GetBufferPointer(), vs->GetBufferSize() };
+    pso.PS = { (BYTE*)ps->GetBufferPointer(), ps->GetBufferSize() };
+    pso.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
+    pso.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
+    pso.DepthStencilState.DepthEnable = FALSE;
+    pso.SampleMask = UINT_MAX;
+    pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    pso.SampleDesc.Count = 1;
+    ThrowIfFailed(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&mRtPSO)));
+
+    ComPtr<ID3DBlob> denoiseVs = CompileShaderFile(L"fullscreen.hlsli", "VSFullscreen", "vs_5_0");
+    ComPtr<ID3DBlob> denoisePs = CompileShaderFile(L"rt_denoise.hlsl", "PS", "ps_5_0");
+    CD3DX12_DESCRIPTOR_RANGE denoiseRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0);
+    CD3DX12_ROOT_PARAMETER denoiseRoot[2];
+    denoiseRoot[0].InitAsConstantBufferView(0);
+    denoiseRoot[1].InitAsDescriptorTable(1, &denoiseRange);
+    CD3DX12_ROOT_SIGNATURE_DESC denoiseRs(2, denoiseRoot, 1, &samp, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+    sig.Reset();
+    err.Reset();
+    ThrowIfFailed(D3D12SerializeRootSignature(&denoiseRs, D3D_ROOT_SIGNATURE_VERSION_1, sig.GetAddressOf(), err.GetAddressOf()));
+    ThrowIfFailed(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&mRtDenoiseRootSignature)));
+
+    pso.pRootSignature = mRtDenoiseRootSignature.Get();
+    pso.VS = { (BYTE*)denoiseVs->GetBufferPointer(), denoiseVs->GetBufferSize() };
+    pso.PS = { (BYTE*)denoisePs->GetBufferPointer(), denoisePs->GetBufferSize() };
+    ThrowIfFailed(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&mRtDenoisePSO)));
+}
+
+void RenderingSystem::CreateRtTargets(ID3D12Device* device, UINT width, UINT height)
+{
+    if (width == 0 || height == 0)
+        return;
+
+    mRtRaw.Reset();
+    mRtFiltered.Reset();
+    mRtRawRtvHeap.Reset();
+    mRtFilteredRtvHeap.Reset();
+
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+    D3D12_CLEAR_VALUE clear = {};
+    clear.Format = desc.Format;
+    clear.Color[0] = 1.0f;
+    clear.Color[1] = 0.0f;
+    clear.Color[2] = 1.0f;
+    clear.Color[3] = 1.0f;
+
+    ThrowIfFailed(device->CreateCommittedResource(
+        &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT),
+        D3D12_HEAP_FLAG_NONE,
+        &desc,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        &clear,
+        IID_PPV_ARGS(&mRtRaw)));
+    ThrowIfFailed(device->CreateCommittedResource(
+        &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT),
+        D3D12_HEAP_FLAG_NONE,
+        &desc,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        &clear,
+        IID_PPV_ARGS(&mRtFiltered)));
+    mRtRawState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    mRtFilteredState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeap = {};
+    rtvHeap.NumDescriptors = 1;
+    rtvHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    ThrowIfFailed(device->CreateDescriptorHeap(&rtvHeap, IID_PPV_ARGS(&mRtRawRtvHeap)));
+    ThrowIfFailed(device->CreateDescriptorHeap(&rtvHeap, IID_PPV_ARGS(&mRtFilteredRtvHeap)));
+    mRtRawRtv = mRtRawRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    mRtFilteredRtv = mRtFilteredRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateRenderTargetView(mRtRaw.Get(), nullptr, mRtRawRtv);
+    device->CreateRenderTargetView(mRtFiltered.Get(), nullptr, mRtFilteredRtv);
+    UpdateRtSrvs(device);
+    UpdateRtDenoiseSrvs(device);
+}
+
+void RenderingSystem::UpdateRtSrvs(ID3D12Device* device)
+{
+    if (!mGBuffer.DepthResource())
+        return;
+
+    if (!mRtSrvHeap)
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC heap = {};
+        heap.NumDescriptors = 4;
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        ThrowIfFailed(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&mRtSrvHeap)));
+    }
+
+    const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    CD3DX12_CPU_DESCRIPTOR_HANDLE cpu(mRtSrvHeap->GetCPUDescriptorHandleForHeapStart());
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    srv.Format = GBuffer::DepthSrvFormat;
+    device->CreateShaderResourceView(mGBuffer.DepthResource(), &srv, cpu);
+    cpu.Offset(1, inc);
+    srv.Format = GBuffer::NormalFormat;
+    device->CreateShaderResourceView(mGBuffer.NormalResource(), &srv, cpu);
+    cpu.Offset(1, inc);
+    srv.Format = GBuffer::DepthSrvFormat;
+    device->CreateShaderResourceView(mGBuffer.DepthResource(), &srv, cpu);
+    cpu.Offset(1, inc);
+
+    const D3D12_GPU_VIRTUAL_ADDRESS tlas = mRaytracing.GetTlasAddress();
+    if (tlas == 0)
+        return;
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC asSrv = {};
+    asSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    asSrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    asSrv.RaytracingAccelerationStructure.Location = tlas;
+    device->CreateShaderResourceView(nullptr, &asSrv, cpu);
+}
+
+void RenderingSystem::UpdateRtDenoiseSrvs(ID3D12Device* device)
+{
+    if (!mRtRaw || !mGBuffer.DepthResource())
+        return;
+
+    if (!mRtDenoiseSrvHeap)
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC heap = {};
+        heap.NumDescriptors = 3;
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        ThrowIfFailed(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&mRtDenoiseSrvHeap)));
+    }
+
+    const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    CD3DX12_CPU_DESCRIPTOR_HANDLE cpu(mRtDenoiseSrvHeap->GetCPUDescriptorHandleForHeapStart());
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    device->CreateShaderResourceView(mRtRaw.Get(), &srv, cpu);
+    cpu.Offset(1, inc);
+    srv.Format = GBuffer::DepthSrvFormat;
+    device->CreateShaderResourceView(mGBuffer.DepthResource(), &srv, cpu);
+    cpu.Offset(1, inc);
+    srv.Format = GBuffer::NormalFormat;
+    device->CreateShaderResourceView(mGBuffer.NormalResource(), &srv, cpu);
+}
+
+void RenderingSystem::DrawRtVisibility(
+    ID3D12GraphicsCommandList* cmdList,
+    const D3D12_VIEWPORT& viewport,
+    const D3D12_RECT& scissor)
+{
+    if (!mRtPSO || !mRtDenoisePSO || !mRtSrvHeap || !mRtRaw || !mRtFiltered || mRaytracing.GetTlasAddress() == 0)
+        return;
+
+    RtShadowConstants cb{};
+    cb.LightDir = mLightingCpu.DirectionalDir;
+    cb.RtParams = XMFLOAT4(mSunAngularRadius, Config::RtMaxTraceDistance, Config::RtSelfBias, 0.0f);
+    cb.InvViewProj = mLightingCpu.InvViewProj;
+    mRtShadowCB->CopyData(0, cb);
+
+    if (mRtRawState != D3D12_RESOURCE_STATE_RENDER_TARGET)
+    {
+        cmdList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+            mRtRaw.Get(), mRtRawState, D3D12_RESOURCE_STATE_RENDER_TARGET));
+        mRtRawState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+
+    cmdList->SetGraphicsRootSignature(mRtRootSignature.Get());
+    cmdList->SetPipelineState(mRtPSO.Get());
+    ID3D12DescriptorHeap* traceHeaps[] = { mRtSrvHeap.Get() };
+    cmdList->SetDescriptorHeaps(1, traceHeaps);
+    cmdList->SetGraphicsRootConstantBufferView(0, mRtShadowCB->Resource()->GetGPUVirtualAddress());
+    cmdList->SetGraphicsRootDescriptorTable(1, mRtSrvHeap->GetGPUDescriptorHandleForHeapStart());
+    cmdList->RSSetViewports(1, &viewport);
+    cmdList->RSSetScissorRects(1, &scissor);
+    cmdList->OMSetRenderTargets(1, &mRtRawRtv, FALSE, nullptr);
+    const float one[4] = { 1.0f, 0.0f, 1.0f, 1.0f };
+    cmdList->ClearRenderTargetView(mRtRawRtv, one, 0, nullptr);
+    DrawFullscreenTriangle(cmdList);
+
+    cmdList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+        mRtRaw.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+    mRtRawState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    if (mRtFilteredState != D3D12_RESOURCE_STATE_RENDER_TARGET)
+    {
+        cmdList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+            mRtFiltered.Get(), mRtFilteredState, D3D12_RESOURCE_STATE_RENDER_TARGET));
+        mRtFilteredState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+
+    RtDenoiseConstants denoise{};
+    denoise.InvViewProj = mLightingCpu.InvViewProj;
+    denoise.Camera = XMFLOAT4(
+        mLightingCpu.CameraWorld.x,
+        mLightingCpu.CameraWorld.y,
+        mLightingCpu.CameraWorld.z,
+        mLightingCpu.CameraLook.w);
+    denoise.Params = XMFLOAT4(
+        mSunAngularRadius,
+        mRtFilter ? 1.0f : 0.0f,
+        mSceneWidth > 0 ? 1.0f / (float)mSceneWidth : 0.0f,
+        mSceneHeight > 0 ? 1.0f / (float)mSceneHeight : 0.0f);
+    mRtDenoiseCB->CopyData(0, denoise);
+
+    cmdList->SetGraphicsRootSignature(mRtDenoiseRootSignature.Get());
+    cmdList->SetPipelineState(mRtDenoisePSO.Get());
+    ID3D12DescriptorHeap* denoiseHeaps[] = { mRtDenoiseSrvHeap.Get() };
+    cmdList->SetDescriptorHeaps(1, denoiseHeaps);
+    cmdList->SetGraphicsRootConstantBufferView(0, mRtDenoiseCB->Resource()->GetGPUVirtualAddress());
+    cmdList->SetGraphicsRootDescriptorTable(1, mRtDenoiseSrvHeap->GetGPUDescriptorHandleForHeapStart());
+    cmdList->OMSetRenderTargets(1, &mRtFilteredRtv, FALSE, nullptr);
+    cmdList->ClearRenderTargetView(mRtFilteredRtv, one, 0, nullptr);
+    DrawFullscreenTriangle(cmdList);
+
+    cmdList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+        mRtFiltered.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+    mRtFilteredState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+}
+
+bool RenderingSystem::InitRaytracing(Scene& scene, ID3D12GraphicsCommandList* cmdList)
+{
+    if (!mRaytracing.IsSupported())
+        return false;
+    mRtReady = mRaytracing.BuildFromScene(scene, cmdList);
+    if (mRtReady && mDevice)
+        UpdateRtSrvs(mDevice);
+    return mRtReady;
+}
+
+void RenderingSystem::UpdateRaytracing(Scene& scene, ID3D12GraphicsCommandList* cmdList)
+{
+    if (!mRtReady)
+        return;
+    mRaytracing.UpdateFromScene(scene, cmdList);
+}
+
+void RenderingSystem::CycleShadowMode()
+{
+    if (!mRaytracing.IsSupported() || !mRtReady)
+    {
+        mShadowMode = (mShadowMode == ShadowRenderMode::Off) ? ShadowRenderMode::HardCsm : ShadowRenderMode::Off;
+        return;
+    }
+    const UINT next = ((UINT)mShadowMode + 1u) % 3u;
+    mShadowMode = (ShadowRenderMode)next;
+}
+
+void RenderingSystem::SetShadowMode(ShadowRenderMode mode)
+{
+    if (mode == ShadowRenderMode::SoftRt && (!mRaytracing.IsSupported() || !mRtReady))
+        mode = ShadowRenderMode::HardCsm;
+    mShadowMode = mode;
+}
+
+void RenderingSystem::AdjustSunAngularRadius(float delta)
+{
+    mSunAngularRadius = (std::max)(0.001f, (std::min)(0.08f, mSunAngularRadius + delta));
 }

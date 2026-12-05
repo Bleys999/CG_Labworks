@@ -5,8 +5,33 @@
 #include "../D3D12/d3dUtil.h"
 #include "../Assets/Texture.h"
 #include "../Scene/Camera.h"
+#include "RaytracingSystem.h"
+#include "../Core/Config.h"
 #include <memory>
 #include <vector>
+
+class Scene;
+
+enum class ShadowRenderMode : UINT
+{
+    Off = 0,
+    HardCsm = 1,
+    SoftRt = 2
+};
+
+struct RtShadowConstants
+{
+    DirectX::XMFLOAT4 LightDir = { 0.0f, -1.0f, 0.0f, 0.0f };
+    DirectX::XMFLOAT4 RtParams = {};
+    DirectX::XMFLOAT4X4 InvViewProj = MathHelper::Identity4x4();
+};
+
+struct RtDenoiseConstants
+{
+    DirectX::XMFLOAT4X4 InvViewProj = MathHelper::Identity4x4();
+    DirectX::XMFLOAT4 Camera = {};
+    DirectX::XMFLOAT4 Params = {};
+};
 
 static constexpr UINT kMaxPointLights = 8;
 static constexpr UINT kMaxSpotLights = 4;
@@ -176,6 +201,17 @@ public:
     void CycleNdfMode() { mNdfMode = (mNdfMode + 1) % 2; }
     UINT GetNdfMode() const { return mNdfMode; }
 
+    bool InitRaytracing(Scene& scene, ID3D12GraphicsCommandList* cmdList);
+    void UpdateRaytracing(Scene& scene, ID3D12GraphicsCommandList* cmdList);
+    void CycleShadowMode();
+    void SetShadowMode(ShadowRenderMode mode);
+    UINT GetShadowMode() const { return (UINT)mShadowMode; }
+    bool IsRtSupported() const { return mRaytracing.IsSupported() && mRtReady; }
+    void ToggleRtFilter() { mRtFilter = !mRtFilter; }
+    bool IsRtFilterEnabled() const { return mRtFilter; }
+    void AdjustSunAngularRadius(float delta);
+    float GetSunAngularRadius() const { return mSunAngularRadius; }
+
 private:
     void BuildGeometryPass(ID3D12Device* device);
     void BuildTessellationPass(ID3D12Device* device);
@@ -193,6 +229,12 @@ private:
     void CreateShadowMaps(ID3D12Device* device);
     void UpdateLightingSrvs(ID3D12Device* device);
     void UpdatePostSrvs(ID3D12Device* device);
+    void BuildRtPass(ID3D12Device* device);
+    void CreateRtTargets(ID3D12Device* device, UINT width, UINT height);
+    void UpdateRtSrvs(ID3D12Device* device);
+    void UpdateRtDenoiseSrvs(ID3D12Device* device);
+    void DrawRtVisibility(ID3D12GraphicsCommandList* cmdList, const D3D12_VIEWPORT& viewport, const D3D12_RECT& scissor);
+    Microsoft::WRL::ComPtr<ID3DBlob> LoadShaderBinary(const wchar_t* fileName) const;
     void UpdateShadowCascades(const Camera& camera);
     void DrawFullscreenTriangle(ID3D12GraphicsCommandList* cmdList) const;
 
@@ -302,4 +344,26 @@ private:
     DeferredLightingConstants mLightingCpu = {};
     DirectX::BoundingBox mShadowCasterBounds = {};
     bool mHasShadowCasterBounds = false;
+
+    RaytracingSystem mRaytracing;
+    ShadowRenderMode mShadowMode = ShadowRenderMode::HardCsm;
+    bool mRtFilter = true;
+    bool mRtReady = false;
+    float mSunAngularRadius = Config::RtSunAngularRadius;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> mRtRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> mRtPSO;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> mRtDenoiseRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> mRtDenoisePSO;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mRtSrvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mRtDenoiseSrvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mRtRawRtvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mRtFilteredRtvHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRtRaw;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRtFiltered;
+    D3D12_CPU_DESCRIPTOR_HANDLE mRtRawRtv = {};
+    D3D12_CPU_DESCRIPTOR_HANDLE mRtFilteredRtv = {};
+    D3D12_RESOURCE_STATES mRtRawState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATES mRtFilteredState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    std::unique_ptr<UploadBuffer<RtShadowConstants>> mRtShadowCB;
+    std::unique_ptr<UploadBuffer<RtDenoiseConstants>> mRtDenoiseCB;
 };

@@ -84,9 +84,9 @@ void BoxObject::Update(const GameTimer& gt)
 
     XMStoreFloat4x4(&mPrevWorld, GetWorldMatrix());
     const float t = gt.TotalTime();
-    mPosition.x = mMotionOrigin.x + sinf(t * 0.65f) * 110.0f;
-    mPosition.y = mMotionOrigin.y;
-    mPosition.z = mMotionOrigin.z;
+    mPosition.x = mMotionOrigin.x + sinf(t * 0.65f) * 130.0f;
+    mPosition.y = mMotionOrigin.y + (0.5f + 0.5f * sinf(t * 0.27f)) * 70.0f;
+    mPosition.z = mMotionOrigin.z + cosf(t * 0.22f) * 40.0f;
     UpdateWorldBounds();
 }
 

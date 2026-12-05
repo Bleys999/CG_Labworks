@@ -49,5 +49,7 @@ Temporary Items
 .vs/
 Debug/
 Release/
+_doc_extract/
+_vidframes/
 *.tmd
 *.tmd.bak

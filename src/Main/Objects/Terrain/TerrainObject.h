@@ -38,6 +38,8 @@ public:
 
     void SelectNodes(const DirectX::XMFLOAT3& cameraPos, const DirectX::BoundingFrustum& frustum);
     float GetHeightAt(float worldX, float worldZ) const;
+    bool EnsureRaytracingMesh(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList);
+    const MeshGeometry* GetRaytracingMesh() const { return mRtMesh.get(); }
 
     void ToggleMesh() { mShowMesh = !mShowMesh; }
     void ToggleLod() { mShowLod = !mShowLod; }
@@ -96,6 +98,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mHeap;
 
     std::unique_ptr<MeshGeometry> mGrid;
+    std::unique_ptr<MeshGeometry> mRtMesh;
     UINT mGridIndexCount = 0;
     std::unique_ptr<UploadBuffer<TerrainConstants>> mTerrainCB;
 

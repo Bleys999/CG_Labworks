@@ -1,4 +1,5 @@
 #include "d3dApp.h"
+#include <dxgi1_6.h>
 #include <WindowsX.h>
 
 using Microsoft::WRL::ComPtr;
@@ -394,47 +395,82 @@ bool D3DApp::InitDirect3D()
 
 ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(&mdxgiFactory)));
 
-ComPtr<IDXGIAdapter1> adapter;
-for (UINT i = 0; mdxgiFactory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i)
+ComPtr<ID3D12Device> chosenDevice;
+int chosenTier = -1;
+auto ConsiderAdapter = [&](IDXGIAdapter1* candidate)
 {
+    if (chosenTier >= 2 || candidate == nullptr)
+        return;
+
     DXGI_ADAPTER_DESC1 desc = {};
-    adapter->GetDesc1(&desc);
+    candidate->GetDesc1(&desc);
     if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-    {
-        adapter.Reset();
-        continue;
-    }
+        return;
 
     ComPtr<ID3D12Device> device;
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))))
+    if (FAILED(D3D12CreateDevice(candidate, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))))
+        return;
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+    int tier = 0;
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))))
     {
-        adapter.Reset();
-        continue;
+        if (options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
+            tier = 2;
+        else if (options5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED)
+            tier = 1;
     }
+    if (tier < chosenTier)
+        return;
 
     ComPtr<ID3D12CommandQueue> queue;
     D3D12_COMMAND_QUEUE_DESC queueDesc = {};
     queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))))
-    {
-        adapter.Reset();
-        continue;
-    }
+        return;
 
     ComPtr<ID3D12Fence> fence;
     device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
     queue->Signal(fence.Get(), 1);
     HANDLE eventHandle = CreateEventEx(nullptr, FALSE, FALSE, EVENT_ALL_ACCESS);
     fence->SetEventOnCompletion(1, eventHandle);
-    DWORD wait = WaitForSingleObject(eventHandle, 3000);
+    const DWORD timeout = tier >= 2 ? 15000 : 3000;
+    DWORD wait = WaitForSingleObject(eventHandle, timeout);
     CloseHandle(eventHandle);
-    if (wait == WAIT_OBJECT_0 && SUCCEEDED(device->GetDeviceRemovedReason()))
+    if (wait != WAIT_OBJECT_0 || FAILED(device->GetDeviceRemovedReason()))
+        return;
+
+    chosenDevice = device;
+    chosenTier = tier;
+};
+
+ComPtr<IDXGIFactory6> factory6;
+if (SUCCEEDED(mdxgiFactory->QueryInterface(IID_PPV_ARGS(&factory6))))
+{
+    ComPtr<IDXGIAdapter1> preferred;
+    for (UINT i = 0; factory6->EnumAdapterByGpuPreference(
+        i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&preferred)) != DXGI_ERROR_NOT_FOUND; ++i)
     {
-        md3dDevice = device;
-        break;
+        ConsiderAdapter(preferred.Get());
+        preferred.Reset();
+        if (chosenTier >= 2)
+            break;
     }
-    adapter.Reset();
 }
+
+if (chosenTier < 2)
+{
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; mdxgiFactory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i)
+    {
+        ConsiderAdapter(adapter.Get());
+        adapter.Reset();
+        if (chosenTier >= 2)
+            break;
+    }
+}
+
+md3dDevice = chosenDevice;
 
 if (md3dDevice == nullptr)
 {
