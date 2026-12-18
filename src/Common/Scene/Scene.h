@@ -29,6 +29,7 @@ public:
     void AddObject(std::unique_ptr<GameObject> object);
     void RemoveObject(const std::string& name);
     GameObject* GetObject(const std::string& name);
+    GameObject* GetObject(const std::string& name) const;
 
     size_t GetObjectCount() const { return mGameObjects.size(); }
     int GetCullableCount() const { return mCullableCount; }
@@ -46,6 +47,7 @@ public:
 private:
     bool SpawnTerrain(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager, RenderingSystem* rendering);
     bool SpawnMotionBox(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager);
+    bool SpawnApple(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager, RenderingSystem* rendering);
     bool SpawnScatteredBoxes(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager);
     bool SpawnBulb(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager);
     bool SpawnAxe(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager* textureManager, RenderingSystem* rendering);

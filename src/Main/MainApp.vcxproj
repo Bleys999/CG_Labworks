@@ -115,7 +115,12 @@
     <PostBuildEvent>
       <Command>if not exist "$(OutDir)Shaders" mkdir "$(OutDir)Shaders"
 "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T vs_6_5 -E VSFullscreen -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.vs.cso" "$(ProjectDir)Shaders\rt_fullscreen_vs.hlsl"
-"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"</Command>
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ms_6_5 -E MS -Fo "$(OutDir)Shaders\apple_mesh.ms.cso" "$(ProjectDir)Shaders\apple_mesh.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -Fo "$(OutDir)Shaders\apple_mesh.ps.cso" "$(ProjectDir)Shaders\apple_mesh.hlsl"
+if not exist "$(OutDir)models\apple" mkdir "$(OutDir)models\apple"
+copy /Y "$(ProjectDir)models\apple\apple.obj" "$(OutDir)models\apple\"
+copy /Y "$(ProjectDir)models\apple\apple.png" "$(OutDir)models\apple\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -152,7 +157,12 @@
     <PostBuildEvent>
       <Command>if not exist "$(OutDir)Shaders" mkdir "$(OutDir)Shaders"
 "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T vs_6_5 -E VSFullscreen -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.vs.cso" "$(ProjectDir)Shaders\rt_fullscreen_vs.hlsl"
-"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"</Command>
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -I "$(ProjectDir)Shaders" -Fo "$(OutDir)Shaders\rt_visibility.ps.cso" "$(ProjectDir)Shaders\rt_visibility.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ms_6_5 -E MS -Fo "$(OutDir)Shaders\apple_mesh.ms.cso" "$(ProjectDir)Shaders\apple_mesh.hlsl"
+"$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxc.exe" -T ps_6_5 -E PS -Fo "$(OutDir)Shaders\apple_mesh.ps.cso" "$(ProjectDir)Shaders\apple_mesh.hlsl"
+if not exist "$(OutDir)models\apple" mkdir "$(OutDir)models\apple"
+copy /Y "$(ProjectDir)models\apple\apple.obj" "$(OutDir)models\apple\"
+copy /Y "$(ProjectDir)models\apple\apple.png" "$(OutDir)models\apple\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -182,6 +192,7 @@
     <ClCompile Include="Objects\Bulb\BulbObject.cpp" />
     <ClCompile Include="Objects\Chandelier\ChandelierObject.cpp" />
     <ClCompile Include="Objects\Tess\TessellatedObject.cpp" />
+    <ClCompile Include="Objects\Apple\AppleObject.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\Common\Scene\Camera.h" />
@@ -212,6 +223,7 @@
     <ClInclude Include="Objects\Bulb\BulbObject.h" />
     <ClInclude Include="Objects\Chandelier\ChandelierObject.h" />
     <ClInclude Include="Objects\Tess\TessellatedObject.h" />
+    <ClInclude Include="Objects\Apple\AppleObject.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Shaders\particle.hlsli" />
@@ -228,6 +240,7 @@
     <None Include="Shaders\rt_visibility.hlsl" />
     <None Include="Shaders\rt_fullscreen_vs.hlsl" />
     <None Include="Shaders\rt_denoise.hlsl" />
+    <None Include="Shaders\apple_mesh.hlsl" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

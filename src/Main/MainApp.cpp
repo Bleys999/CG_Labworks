@@ -7,6 +7,7 @@
 #include "Objects/Bulb/BulbObject.h"
 #include "Objects/Sponza/SponzaObject.h"
 #include "Objects/Terrain/TerrainObject.h"
+#include "Objects/Apple/AppleObject.h"
 #include "../Common/Core/Input.h"
 #include "../Common/Assets/TextureManager.h"
 #include "../Common/Core/Config.h"
@@ -32,6 +33,7 @@ private:
     virtual void OnKeyUp(WPARAM keyState, int x, int y) override;
 
     void RefreshWindowCaption();
+    std::wstring MeshCaption() const;
 
 private:
     Camera mCamera;
@@ -66,6 +68,7 @@ private:
     bool mPrevF8 = false;
     bool mPrevF11 = false;
     bool mPrevB = false;
+    bool mPrevC = false;
     bool mPrevBracketOpen = false;
     bool mPrevBracketClose = false;
 };
@@ -101,7 +104,14 @@ bool MainApp::Initialize()
     else if (TerrainObject* terrain = mScene.GetTerrain())
     {
         const XMFLOAT3 p = mCamera.GetPosition3f();
-        mCamera.SetPosition(p.x, terrain->GetHeightAt(p.x, p.z) + 40.0f, p.z);
+        const XMFLOAT3 eye(p.x, terrain->GetHeightAt(p.x, p.z) + 28.0f, p.z);
+        mCamera.SetPosition(eye);
+        if (GameObject* apple = mScene.GetObject("Apple"))
+        {
+            XMFLOAT3 at = apple->GetPosition();
+            at.y += 9.0f;
+            mCamera.LookAt(eye, at, XMFLOAT3(0.0f, 1.0f, 0.0f));
+        }
         mRendering.SetShadowCasterBounds(terrain->GetWorldBounds());
     }
 
@@ -157,6 +167,7 @@ void MainApp::Update(const GameTimer& gt)
     const bool f8 = mInput.IsKeyDown(VK_F8);
     const bool f11 = mInput.IsKeyDown(VK_F11);
     const bool b = mInput.IsKeyDown('B');
+    const bool c = mInput.IsKeyDown('C');
     const bool brOpen = mInput.IsKeyDown(VK_OEM_4);
     const bool brClose = mInput.IsKeyDown(VK_OEM_6);
     const float sunOrbitSpeed = 0.48f;
@@ -226,6 +237,12 @@ void MainApp::Update(const GameTimer& gt)
             mRendering.SetShadowDebugMode(0);
         else
             mRendering.SetShadowDebugMode(3);
+        RefreshWindowCaption();
+    }
+    if (c && !mPrevC)
+    {
+        if (AppleObject* apple = static_cast<AppleObject*>(mScene.GetObject("Apple")))
+            apple->ToggleMeshletColors();
         RefreshWindowCaption();
     }
     if (b && !mPrevB)
@@ -331,6 +348,7 @@ void MainApp::Update(const GameTimer& gt)
     mPrevF8 = f8;
     mPrevF11 = f11;
     mPrevB = b;
+    mPrevC = c;
     mPrevBracketOpen = brOpen;
     mPrevBracketClose = brClose;
 
@@ -453,6 +471,17 @@ void MainApp::OnKeyUp(WPARAM keyState, int x, int y)
     mInput.OnKeyUp(keyState);
 }
 
+std::wstring MainApp::MeshCaption() const
+{
+    AppleObject* apple = static_cast<AppleObject*>(mScene.GetObject("Apple"));
+    if (!apple || !apple->IsReady())
+        return L"  C mesh:N";
+    return L"  C meshlets:" + std::to_wstring(apple->MeshletCount()) +
+        L" v:" + std::to_wstring(apple->VertexCount()) +
+        L" t:" + std::to_wstring(apple->TriangleCount()) +
+        L" color:" + std::wstring(apple->MeshletColors() ? L"ON" : L"OFF");
+}
+
 void MainApp::RefreshWindowCaption()
 {
     std::wstring frustum = mScene.IsFrustumCullingEnabled() ? L"ON" : L"OFF";
@@ -478,6 +507,7 @@ void MainApp::RefreshWindowCaption()
         L"  F8 denoise:" + std::wstring(mRendering.IsRtFilterEnabled() ? L"ON" : L"OFF") +
         L"  sunR:" + std::to_wstring((int)(mRendering.GetSunAngularRadius() * 10000.0f)) +
         L"  B offscr" +
+        MeshCaption() +
         L"  F10  F3 frustum:" + frustum +
         L"  F4 octree:" + octree +
         L"  L atm:" + std::wstring(mRendering.IsFogEnabled() ? L"ON" : L"OFF") +

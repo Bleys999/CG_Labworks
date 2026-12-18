@@ -5,6 +5,7 @@
 #include "../../Main/Objects/Sponza/SponzaObject.h"
 #include "../../Main/Objects/Chandelier/ChandelierObject.h"
 #include "../../Main/Objects/Terrain/TerrainObject.h"
+#include "../../Main/Objects/Apple/AppleObject.h"
 #include "../Assets/TextureManager.h"
 #include "../Core/Config.h"
 #include <algorithm>
@@ -47,6 +48,8 @@ bool Scene::Initialize(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList,
         return false;
     if (!SpawnMotionBox(device, cmdList, textureManager))
         return false;
+    if (!SpawnApple(device, cmdList, textureManager, rendering))
+        return false;
 
     BuildOctree();
     return true;
@@ -85,6 +88,21 @@ bool Scene::SpawnMotionBox(ID3D12Device* device, ID3D12GraphicsCommandList* cmdL
     mMotionBox = box.get();
     AddObject(std::move(box));
     ++mCullableCount;
+    return true;
+}
+
+bool Scene::SpawnApple(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, TextureManager*, RenderingSystem* rendering)
+{
+    auto apple = std::make_unique<AppleObject>("Apple");
+    apple->SetRenderingSystem(rendering);
+    apple->SetCullable(false);
+    if (!apple->Initialize(device, cmdList, nullptr))
+        return false;
+    float ground = 0.0f;
+    if (mTerrain)
+        ground = mTerrain->GetHeightAt(18.0f, 36.0f);
+    apple->Place(18.0f, ground, 36.0f);
+    AddObject(std::move(apple));
     return true;
 }
 
@@ -412,6 +430,11 @@ void Scene::RemoveObject(const std::string& name)
     {
         mGameObjects.erase(it);
     }
+}
+
+GameObject* Scene::GetObject(const std::string& name) const
+{
+    return const_cast<Scene*>(this)->GetObject(name);
 }
 
 GameObject* Scene::GetObject(const std::string& name)
